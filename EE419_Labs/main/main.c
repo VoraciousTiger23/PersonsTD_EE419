@@ -16,6 +16,7 @@
 
 #include "WiFi_Connect.h"
 #include "clrGen.h"
+#include "encoder.h"
 
 static const char *TAG = "EE419_LAB1";
 void app_main(void)
@@ -28,6 +29,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
     clrGen_init();
+    ESP_ERROR_CHECK(encoder_init());
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());

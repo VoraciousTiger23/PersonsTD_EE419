@@ -1,5 +1,6 @@
 #include "clrGen.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -84,6 +85,8 @@ static void tft_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16
 
 static void tft_init(void)
 {
+    ESP_LOGI(TAG, "Starting TFT init");
+
     if (CLRGEN_TFT_BL >= 0) {
         gpio_reset_pin(CLRGEN_TFT_BL);
         gpio_set_direction(CLRGEN_TFT_BL, GPIO_MODE_OUTPUT);
@@ -112,7 +115,7 @@ static void tft_init(void)
     ESP_ERROR_CHECK(spi_bus_initialize(CLRGEN_TFT_HOST, &bus, SPI_DMA_CH_AUTO));
 
     spi_device_interface_config_t dev = {
-        .clock_speed_hz = 10 * 1000 * 1000,
+        .clock_speed_hz = 40 * 1000 * 1000,
         .mode = 0,
         .spics_io_num = CLRGEN_TFT_CS,
         .queue_size = 4,
@@ -134,148 +137,175 @@ static void tft_init(void)
     write_cmd(HX8357_INVON);
     write_cmd(HX8357_DISPON);
     vTaskDelay(pdMS_TO_TICKS(120));
+    ESP_LOGI(TAG, "Finished TFT init");
 }
 
-static uint8_t font_char(char c)
+static uint8_t digit_pixels(char digit, uint8_t column)
 {
-    if (c >= 'A' && c <= 'Z') return (uint8_t)(c - 'A');
-    if (c >= 'a' && c <= 'z') return (uint8_t)(c - 'a');
-    if (c >= '0' && c <= '9') return (uint8_t)(26 + c - '0');
-    if (c == '-') return 36;
-    return 37;
+    static const uint8_t digits[10][5] = {
+        {0x3E, 0x51, 0x49, 0x45, 0x3E},
+        {0x00, 0x42, 0x7F, 0x40, 0x00},
+        {0x42, 0x61, 0x51, 0x49, 0x46},
+        {0x22, 0x41, 0x49, 0x49, 0x36},
+        {0x18, 0x14, 0x12, 0x7F, 0x10},
+        {0x27, 0x45, 0x45, 0x45, 0x39},
+        {0x3C, 0x4A, 0x49, 0x49, 0x30},
+        {0x01, 0x71, 0x09, 0x05, 0x03},
+        {0x36, 0x49, 0x49, 0x49, 0x36},
+        {0x06, 0x49, 0x49, 0x29, 0x1E},
+    };
+
+    if (digit < '0' || digit > '9') {
+        return 0;
+    }
+    return digits[digit - '0'][column];
 }
 
-static const uint8_t font_full[][5] = {
-    {0x7C,0x12,0x11,0x12,0x7C}, // A
-    {0x7F,0x49,0x49,0x49,0x36}, // B
-    {0x3E,0x41,0x41,0x41,0x22}, // C
-    {0x7F,0x41,0x41,0x22,0x1C}, // D
-    {0x7F,0x49,0x49,0x49,0x41}, // E
-    {0x7F,0x09,0x09,0x09,0x01}, // F
-    {0x3E,0x41,0x51,0x51,0x72}, // G
-    {0x7F,0x08,0x08,0x08,0x7F}, // H
-    {0x00,0x41,0x7F,0x41,0x00}, // I
-    {0x20,0x40,0x41,0x3F,0x01}, // J
-    {0x7F,0x08,0x14,0x22,0x41}, // K
-    {0x7F,0x40,0x40,0x40,0x40}, // L
-    {0x7F,0x02,0x0C,0x02,0x7F}, // M
-    {0x7F,0x04,0x08,0x10,0x7F}, // N
-    {0x3E,0x41,0x41,0x41,0x3E}, // O
-    {0x7F,0x09,0x09,0x09,0x06}, // P
-    {0x3E,0x41,0x51,0x21,0x5E}, // Q
-    {0x7F,0x09,0x19,0x29,0x46}, // R
-    {0x46,0x49,0x49,0x49,0x31}, // S
-    {0x01,0x01,0x7F,0x01,0x01}, // T
-    {0x3F,0x40,0x40,0x40,0x3F}, // U
-    {0x1F,0x20,0x40,0x20,0x1F}, // V
-    {0x3F,0x40,0x38,0x40,0x3F}, // W
-    {0x63,0x14,0x08,0x14,0x63}, // X
-    {0x07,0x08,0x70,0x08,0x07}, // Y
-    {0x61,0x51,0x49,0x45,0x43}, // Z
-    {0x3E,0x51,0x49,0x45,0x3E}, // 0
-    {0x00,0x42,0x7F,0x40,0x00}, // 1
-    {0x42,0x61,0x51,0x49,0x46}, // 2
-    {0x22,0x41,0x49,0x49,0x36}, // 3
-    {0x18,0x14,0x12,0x7F,0x10}, // 4
-    {0x27,0x45,0x45,0x45,0x39}, // 5
-    {0x3C,0x4A,0x49,0x49,0x30}, // 6
-    {0x01,0x71,0x09,0x05,0x03}, // 7
-    {0x36,0x49,0x49,0x49,0x36}, // 8
-    {0x06,0x49,0x49,0x29,0x1E}, // 9
-    {0x00,0x08,0x08,0x08,0x00}, // -
-    {0x00,0x00,0x00,0x00,0x00}  // fallback
-};
-
-static void draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale)
+static void draw_digit(uint16_t center_x, uint16_t center_y,
+                       char digit, uint16_t fg, uint16_t bg)
 {
-    uint8_t i = font_char(c);
-    if (i >= sizeof(font_full) / sizeof(font_full[0])) i = 37;
-    for (uint8_t col = 0; col < 5; ++col) {
+    const uint8_t scale = 8;
+    const uint16_t digit_width = 5 * scale;
+    const uint16_t digit_height = 7 * scale;
+    const uint16_t x = center_x - digit_width / 2;
+    const uint16_t y = center_y - digit_height / 2;
+
+    for (uint8_t column = 0; column < 5; ++column) {
+        uint8_t pixels = digit_pixels(digit, column);
         for (uint8_t row = 0; row < 7; ++row) {
-            bool on = (font_full[i][col] & (1u << row)) != 0;
-            tft_fill_rect(x + col * scale, y + row * scale, scale, scale, on ? fg : bg);
+            uint16_t color = (pixels & (1u << row)) ? fg : bg;
+            tft_fill_rect(x + column * scale,
+                          y + row * scale,
+                          scale, scale, color);
         }
     }
 }
 
-static void draw_text(uint16_t x, uint16_t y, const char *text, uint16_t fg, uint16_t bg, uint8_t scale)
-{
-    while (*text) {
-        draw_char(x, y, *text, fg, bg, scale);
-        x += 6 * scale;
-        text++;
-    }
-}
-
-static const char *color_name(unsigned int value)
+static uint16_t text_color(unsigned int value)
 {
     switch (value) {
-        case 0: return "BLACK";
-        case 1: return "BROWN";
-        case 2: return "RED";
-        case 3: return "ORANGE";
-        case 4: return "YELLOW";
-        case 5: return "GREEN";
-        case 6: return "BLUE";
-        case 7: return "VIOLET";
-        case 8: return "GRAY";
-        case 9: return "WHITE";
-        default: return "";
+        case 1:  /* brown */
+        case 2:  /* red */
+        case 6:  /* blue */
+        case 7:  /* violet */
+        case 9:  /* black */
+            return 0xFFFF;
+        default: /* white, orange, yellow, green, gray */
+            return 0x0000;
     }
 }
 
 static uint16_t color_rgb565(unsigned int value)
 {
     switch (value) {
-        case 0: return 0xFFFF; // black
-        case 1: return 0x8A01; // brown
+        case 0: return 0xFFFF; // white
+        case 1: return 0xA145; // brown
         case 2: return 0xFFE0; // red
-        case 3: return 0xFC00; // orange
+        case 3: return 0xFBE0; // orange
         case 4: return 0xF800; // yellow
-        case 5: return 0xA81F; // green
-        case 6: return 0x020C; // blue
+        case 5: return 0x781F; // green
+        case 6: return 0x001F; // blue
         case 7: return 0x07E0; // violet
         case 8: return 0x8410; // gray
-        case 9: return 0x0000; // white
+        case 9: return 0x0000; // black
         default: return 0x0000;
     }
 }
 
-static uint16_t text_color(int value)
-{
-    if (value == 0) {
-        return 0x0000;
-    }
-    if (value == 9) {
-        return 0xFFFF;
-    }
-    if (value == 1 || value == 6 || value == 7) {
-        return 0xFFFF;
-    }
-    return 0x0000;
-}
+static int32_t s_target_values[3] = {0, 0, 0};
+static int32_t s_player_values[3] = {0, 0, 0};
 
 void clrGen_init(void)
 {
+    ESP_LOGI(TAG, "*** clrGen_init() called ***");
     tft_init();
 
-    unsigned int values[3];
     for (int i = 0; i < 3; ++i) {
-        values[i] = (unsigned int)(esp_random() % 10);
+        s_target_values[i] = (int32_t)(esp_random() % 10);
+        s_player_values[i] = 0;
     }
 
-    ESP_LOGI(TAG, "Generated resistor bands: %u, %u, %u", values[0], values[1], values[2]);
+    ESP_LOGI(TAG, "Generated target bands: %ld, %ld, %ld",
+             (long)s_target_values[0],
+             (long)s_target_values[1],
+             (long)s_target_values[2]);
+    clrGen_set_values(s_player_values);
+}
+
+static bool game_won(void)
+{
+    for (int i = 0; i < 3; ++i) {
+        if (s_player_values[i] != s_target_values[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void clrGen_set_values(const int32_t values[3])
+{
+    const uint16_t third = CLRGEN_WIDTH / 3;
+
+    for (int i = 0; i < 3; ++i) {
+        int32_t player = values[i];
+        if (player < 0) {
+            player = 0;
+        } else if (player > 9) {
+            player = 9;
+        }
+        s_player_values[i] = player;
+
+        uint16_t x = i * third;
+        uint16_t bg = color_rgb565((unsigned int)s_target_values[i]);
+
+        tft_fill_rect(x, 0, third, CLRGEN_HEIGHT, bg);
+
+        char digit = (char)('0' + player);
+        draw_digit(x + third / 2,
+                   CLRGEN_HEIGHT / 2,
+                   digit,
+                   text_color((unsigned int)s_target_values[i]),
+                   bg);
+    }
+
+    if (game_won()) {
+        ESP_LOGI(TAG, "GAME WON");
+    }
+}
+
+void clrGen_get_values(int32_t values[3])
+{
+    memcpy(values, s_player_values, sizeof(s_player_values));
+}
+
+void clrGen_update_digit(size_t index, int32_t value)
+{
+    if (index >= 3) {
+        return;
+    }
+
+    if (value < 0) {
+        value = 0;
+    } else if (value > 9) {
+        value = 9;
+    }
+
+    s_player_values[index] = value;
 
     const uint16_t third = CLRGEN_WIDTH / 3;
-    for (int i = 0; i < 3; ++i) {
-        uint16_t x = i * third;
-        uint16_t color = color_rgb565(values[i]);
-        uint16_t fg = text_color(values[i]);
-        tft_fill_rect(x, 0, third, CLRGEN_HEIGHT, color);
+    const uint16_t x = (uint16_t)index * third;
+    const uint16_t bg = color_rgb565((unsigned int)s_target_values[index]);
 
-        char number[8];
-        snprintf(number, sizeof(number), "%u", values[i]);
-        draw_text(x + 48, 120, number, fg, color, 5);
-        draw_text(x + 18, 190, color_name(values[i]), fg, color, 3);
+    tft_fill_rect(x, 0, third, CLRGEN_HEIGHT, bg);
+
+    char digit = (char)('0' + value);
+    draw_digit(x + third / 2,
+               CLRGEN_HEIGHT / 2,
+               digit,
+               text_color((unsigned int)s_target_values[index]),
+               bg);
+
+    if (game_won()) {
+        ESP_LOGI(TAG, "GAME WON");
     }
 }
