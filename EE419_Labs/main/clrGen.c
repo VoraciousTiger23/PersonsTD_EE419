@@ -30,7 +30,7 @@ static const char *TAG = "clrGen";
 
 #define HX8357_SWRESET   0x01
 #define HX8357_SLPOUT    0x11
-#define HX8357_INVON     0x21
+#define HX8357_INVOFF    0x20
 #define HX8357_DISPON    0x29
 #define HX8357_CASET     0x2A
 #define HX8357_PASET     0x2B
@@ -130,11 +130,11 @@ static void tft_init(void)
 
     write_cmd(HX8357_SWRESET); vTaskDelay(pdMS_TO_TICKS(50));
     write_cmd(HX8357_SLPOUT); vTaskDelay(pdMS_TO_TICKS(120));
-    uint8_t madctl = 0xE0;
+    uint8_t madctl = 0xE8; // Mirror display
     write_cmd(HX8357_MADCTL); write_data(&madctl, 1);
     uint8_t colmod = 0x55;
     write_cmd(HX8357_COLMOD); write_data(&colmod, 1);
-    write_cmd(HX8357_INVON);
+    write_cmd(HX8357_INVOFF);
     write_cmd(HX8357_DISPON);
     vTaskDelay(pdMS_TO_TICKS(120));
     ESP_LOGI(TAG, "Finished TFT init");
@@ -184,42 +184,47 @@ static void draw_digit(uint16_t center_x, uint16_t center_y,
 static uint16_t text_color(unsigned int value)
 {
     switch (value) {
+        case 0:  /* black */
         case 1:  /* brown */
         case 2:  /* red */
+        case 5:  /* green */
         case 6:  /* blue */
         case 7:  /* violet */
-        case 9:  /* black */
             return 0xFFFF;
-        default: /* white, orange, yellow, green, gray */
+        default: /* orange, yellow, gray, white */
             return 0x0000;
     }
 }
 
 static uint16_t color_rgb565(unsigned int value)
 {
-    switch (value) {
-        case 0: return 0xFFFF; // white
-        case 1: return 0xA145; // brown
-        case 2: return 0xFFE0; // red
-        case 3: return 0xFBE0; // orange
-        case 4: return 0xF800; // yellow
-        case 5: return 0x781F; // green
-        case 6: return 0x001F; // blue
-        case 7: return 0x07E0; // violet
-        case 8: return 0x8410; // gray
-        case 9: return 0x0000; // black
+    // return 0xe000;
+
+        switch (value) {
+        case 0: return 0x0000; /* black */
+        case 1: return 0x8A43; /* brown */
+        case 2: return 0xE000; /* red */
+        case 3: return 0xFC80; /* orange */ 
+        case 4: return 0xFFC0; /* yellow */
+        case 5: return 0x2E00; /* green */
+        case 6: return 0x3C5F; /* blue */
+        case 7: return 0xB9DE; /* violet */
+        case 8: return 0x9492; /* gray */
+        case 9: return 0xFFFF; /* white */
         default: return 0x0000;
     }
 }
 
 static int32_t s_target_values[3] = {0, 0, 0};
 static int32_t s_player_values[3] = {0, 0, 0};
+static bool s_game_won = false;
 
 void clrGen_init(void)
 {
     ESP_LOGI(TAG, "*** clrGen_init() called ***");
     tft_init();
 
+    s_game_won = false;
     for (int i = 0; i < 3; ++i) {
         s_target_values[i] = (int32_t)(esp_random() % 10);
         s_player_values[i] = 0;
@@ -230,6 +235,81 @@ void clrGen_init(void)
              (long)s_target_values[1],
              (long)s_target_values[2]);
     clrGen_set_values(s_player_values);
+}
+
+static void draw_char_5x7(uint16_t x, uint16_t y, char letter,
+                          uint16_t fg, uint16_t bg, uint8_t scale)
+{
+    static const uint8_t glyph_y[7] = {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+    static const uint8_t glyph_o[7] = {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+    static const uint8_t glyph_u[7] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+    static const uint8_t glyph_w[7] = {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+    static const uint8_t glyph_i[7] = {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F};
+    static const uint8_t glyph_n[7] = {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+
+    const uint8_t *glyph;
+    switch (letter) {
+        case 'Y': glyph = glyph_y; break;
+        case 'O': glyph = glyph_o; break;
+        case 'U': glyph = glyph_u; break;
+        case 'W': glyph = glyph_w; break;
+        case 'I': glyph = glyph_i; break;
+        case 'N': glyph = glyph_n; break;
+        default:  glyph = NULL; break;
+    }
+
+    if (glyph == NULL) {
+        return;
+    }
+
+    for (uint8_t row = 0; row < 7; ++row) {
+        for (uint8_t column = 0; column < 5; ++column) {
+            uint16_t color = (glyph[row] & (1u << (4 - column))) ? fg : bg;
+            tft_fill_rect(x + column * scale,
+                          y + row * scale,
+                          scale, scale, color);
+        }
+    }
+}
+
+static void draw_text_5x7(uint16_t center_x, uint16_t center_y,
+                          const char *text, uint16_t fg, uint16_t bg,
+                          uint8_t scale)
+{
+    const uint8_t char_width = 5;
+    const uint8_t char_spacing = 2;
+    size_t length = strlen(text);
+
+    uint16_t text_width = (uint16_t)((length * char_width
+                                      + (length > 0 ? length - 1 : 0) * char_spacing)
+                                     * scale);
+    uint16_t text_height = 7 * scale;
+    uint16_t x = (text_width <= center_x * 2)
+                     ? center_x - text_width / 2
+                     : 0;
+    uint16_t y = (text_height <= center_y * 2)
+                     ? center_y - text_height / 2
+                     : 0;
+
+    for (size_t i = 0; i < length; ++i) {
+        if (text[i] != ' ') {
+            draw_char_5x7(x, y, text[i], fg, bg, scale);
+        }
+        x += (char_width + char_spacing) * scale;
+    }
+}
+
+static void draw_win_screen(void)
+{
+    tft_fill_rect(0, 0, CLRGEN_WIDTH, CLRGEN_HEIGHT, 0x0000);
+    draw_text_5x7(CLRGEN_WIDTH / 2,
+                  CLRGEN_HEIGHT / 2,
+                  "YOU WIN",
+                  0xFFFF,
+                  0x0000,
+                  10);
+
+    ESP_LOGI(TAG, "YOU WIN");
 }
 
 static bool game_won(void)
@@ -244,6 +324,11 @@ static bool game_won(void)
 
 void clrGen_set_values(const int32_t values[3])
 {
+    if (s_game_won) {
+        draw_win_screen();
+        return;
+    }
+
     const uint16_t third = CLRGEN_WIDTH / 3;
 
     for (int i = 0; i < 3; ++i) {
@@ -269,7 +354,8 @@ void clrGen_set_values(const int32_t values[3])
     }
 
     if (game_won()) {
-        ESP_LOGI(TAG, "GAME WON");
+        s_game_won = true;
+        draw_win_screen();
     }
 }
 
@@ -280,7 +366,7 @@ void clrGen_get_values(int32_t values[3])
 
 void clrGen_update_digit(size_t index, int32_t value)
 {
-    if (index >= 3) {
+    if (s_game_won || index >= 3) {
         return;
     }
 
@@ -306,6 +392,7 @@ void clrGen_update_digit(size_t index, int32_t value)
                bg);
 
     if (game_won()) {
-        ESP_LOGI(TAG, "GAME WON");
+        s_game_won = true;
+        draw_win_screen();
     }
 }
